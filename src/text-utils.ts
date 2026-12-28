@@ -78,7 +78,12 @@ export function stripEmoji(text: string): string {
  * bracket tokens are removed so multi-line formatting survives.
  */
 export function stripCuesForDisplay(text: string): string {
-  return text.replace(/\s*\[[^\[\]\n]*\]/g, "").replace(/\n{2,}/g, "\n").trim();
+  return text
+    .replace(/\s*\[[^\[\]\n]*\]/g, "")                                       // [bracket cues]
+    .replace(/<\/(whisper|soft|emphasis|stress|forceful|fast|slow)>/g, "")  // closing scoped tags (Drama 3)
+    .replace(/\s*<(whisper|soft|emphasis|stress|forceful|fast|slow)>/g, "") // opening scoped tags (Drama 3)
+    .replace(/\n{2,}/g, "\n")
+    .trim();
 }
 
 /**
@@ -101,11 +106,24 @@ export function stripForTts(text: string): string {
  * Split text into sentences for incremental TTS.
  * Splits on Chinese/Japanese sentence-ending punctuation and common English punctuation.
  * Ellipsis patterns (... / …… / …) are protected and NOT treated as sentence boundaries.
+ * Drama 3 paired scoped tags (<whisper>...</whisper> etc.) are protected as whole units so
+ * a sentence-ending period inside a tag never orphans a closing tag into the next sentence.
  */
 export function splitSentences(text: string): string[] {
+  // Protect paired scoped tags as atomic units
+  const tagMap: string[] = [];
+  let safeText = text.replace(/<(whisper|soft|emphasis|stress|forceful|fast|slow)>[\s\S]*?<\/\1>/g, (match) => {
+    const idx = tagMap.length;
+    tagMap.push(match);
+    return `\x00T${idx}\x00`;
+  });
+  // Unbalanced tags cannot be honored across a split — drop them rather than
+  // let the model read a stray tag or leak delivery across sentences.
+  safeText = safeText.replace(/<\/?(whisper|soft|emphasis|stress|forceful|fast|slow)>/g, "");
+
   // Protect ellipsis patterns from being treated as sentence-ending periods
   const ellipsisMap: string[] = [];
-  const safeText = text.replace(/\.{2,}|…+/g, (match) => {
+  safeText = safeText.replace(/\.{2,}|…+/g, (match) => {
     const idx = ellipsisMap.length;
     ellipsisMap.push(match);
     return `\x00E${idx}\x00`;
@@ -114,8 +132,11 @@ export function splitSentences(text: string): string[] {
   const parts = safeText.split(/(?<=[。！？；\n.!?;~])\s*/);
   return parts
     .map((s) => {
-      // Restore ellipsis placeholders
+      // Restore placeholders (tags first — their payloads may contain ellipses)
       let restored = s;
+      for (let i = 0; i < tagMap.length; i++) {
+        restored = restored.replace(`\x00T${i}\x00`, tagMap[i]);
+      }
       for (let i = 0; i < ellipsisMap.length; i++) {
         restored = restored.replace(`\x00E${i}\x00`, ellipsisMap[i]);
       }

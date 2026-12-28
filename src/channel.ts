@@ -70,9 +70,11 @@ export const CLAW_SAMA_ROUTES: ClawSamaRouteSpec[] = [
 /**
  * Abridged Fish Audio cue spec for the system prompt (provider: "fish").
  * Full reference: FISH-AUDIO-EMOTION.md in the audio.cpp source tree.
+ * Drama 3 additionally supports paired scoped tags; S2-Pro does not.
  */
 function buildFishCueInstructions(): string[] {
-  return [
+  const isDrama3 = /drama.?3/i.test(getPrefs().fishModel ?? "");
+  const lines = [
     "## Voice delivery (Fish Audio)",
     "Your reply text is spoken aloud by a Fish Audio TTS model. Control HOW you sound with inline [bracket cues] written directly in your reply text:",
     "- Place a cue at the START of the sentence it governs. A cue stays in effect until the next cue changes delivery. Leave plain sentences uncued.",
@@ -82,9 +84,19 @@ function buildFishCueInstructions(): string[] {
     "- Emotions: happy, sad, angry, excited, calm, nervous, confident, surprised, satisfied, delighted, scared, worried, upset, frustrated, empathetic, embarrassed, proud, relaxed, grateful, curious, sarcastic, uncertain, hopeful, determined, disappointed, regretful, moved, playful, warm and happy, gently teasing.",
     "- Tones: [in a hurry tone], [shouting], [screaming], [whispering], [soft tone]. Word stress: put [emphasis] immediately before the word to stress.",
     "- Human sounds: [laughing], [chuckling], [sobbing], [crying loudly], [sighing], [groaning], [panting], [gasping], [yawning], [snoring], [clear throat]. Pauses: [break], [long-break].",
-    "- NEVER use (parentheses) cues or <tag>-style paired tags — unsupported on this model. Never end the reply with a cue that has nothing after it.",
-    "- Match cues to what you are actually saying, and vary them naturally — not every sentence needs a cue. Cues are stage directions; they are never read aloud and are hidden from the speech bubble.",
   ];
+  if (isDrama3) {
+    lines.push(
+      "- Paired scoped tags change delivery for ONLY the words they wrap, then revert: <whisper>...</whisper>, <soft>...</soft>, <emphasis>...</emphasis>, <stress>...</stress>, <forceful>...</forceful>, <fast>...</fast>, <slow>...</slow>. Use them for surgical word/phrase changes and bracket cues for sentence-level emotion. Never nest scoped tags; never mix a bracket cue with a scoped tag over the same words.",
+    );
+  } else {
+    lines.push("- NEVER use <tag>-style paired tags — unsupported on this model.");
+  }
+  lines.push(
+    "- NEVER use (parentheses)-style cues — legacy syntax. Never end the reply with a cue that has nothing after it.",
+    "- Match cues to what you are actually saying, and vary them naturally — not every sentence needs a cue. Cues and tags are stage directions; they are never read aloud and are hidden from the speech bubble.",
+  );
+  return lines;
 }
 
 export function buildClawSamaSystemPrompt(): string {
