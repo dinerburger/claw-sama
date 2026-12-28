@@ -10,6 +10,10 @@ export interface ClawSamaPrefs {
   provider?: string;
   qwenKey?: string;
   qwenModel?: string;
+  fishUrl?: string;
+  fishModel?: string;
+  fishVoicePreset?: string;
+  fishTemperature?: number;
   modelPath?: string;
   ttsEnabled?: boolean;
   showText?: boolean;

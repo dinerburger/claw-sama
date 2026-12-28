@@ -72,6 +72,16 @@ export function stripEmoji(text: string): string {
 }
 
 /**
+ * Strip Fish Audio bracket cues ([happy], [very excited], [whispering]...) for
+ * on-screen display. Cues are stage directions consumed by the TTS model and
+ * should never appear in the speech bubble or subtitles. Only single-line
+ * bracket tokens are removed so multi-line formatting survives.
+ */
+export function stripCuesForDisplay(text: string): string {
+  return text.replace(/\s*\[[^\[\]\n]*\]/g, "").replace(/\n{2,}/g, "\n").trim();
+}
+
+/**
  * Strip text for TTS playback:
  * - Remove parenthesized content: （...）and (...)
  * - Remove markdown symbols (but keep text between *...*)

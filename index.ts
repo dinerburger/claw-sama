@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk";
 import { emptyPluginConfigSchema } from "openclaw/plugin-sdk";
-import { createClawSamaPlugin, buildClawSamaSystemPrompt, routeHandlers, CLAW_SAMA_ROUTES } from "./src/channel.js";
+import { createClawSamaPlugin, buildClawSamaSystemPrompt, routeHandlers, CLAW_SAMA_ROUTES, warmUpFishTts } from "./src/channel.js";
 import { setClawSamaRuntime } from "./src/runtime.js";
 import { launchTauri, stopTauri } from "./src/tauri-launcher.js";
 import path from "node:path";
@@ -50,6 +50,11 @@ const plugin = {
     // Launch Tauri desktop app when gateway starts
     api.on("gateway_start", () => {
       launchTauri(appDir, {
+        info: (msg) => api.logger.info(msg),
+        warn: (msg) => api.logger.warn(msg),
+      });
+      // Warm up the local Fish Audio server (model load) when it is the active provider
+      void warmUpFishTts({
         info: (msg) => api.logger.info(msg),
         warn: (msg) => api.logger.warn(msg),
       });

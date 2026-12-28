@@ -9,8 +9,8 @@ import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk";
 import type { AnyAgentTool } from "openclaw/plugin-sdk";
 import { getClawSamaRuntime } from "./runtime.js";
 import { broadcastToVrm, addSseClient, removeSseClient, type VrmBroadcastPayload } from "./sse.js";
-import { stripThinking, stripActions, stripMarkdown, stripEmoji, stripForTts, splitSentences, VALID_EMOTIONS } from "./text-utils.js";
-import { edgeTts, qwenTts, registerAudioFile, getAudioFile } from "./tts.js";
+import { stripThinking, stripActions, stripMarkdown, stripEmoji, stripForTts, stripCuesForDisplay, splitSentences, VALID_EMOTIONS } from "./text-utils.js";
+import { edgeTts, qwenTts, fishTts, FISH_TTS_DEFAULT_URL, registerAudioFile, getAudioFile } from "./tts.js";
 import { getPrefs, updatePrefs, setPrefs, EXT_DIR, workspaceRoot, openclawWorkspaceRoot, loadScreenKb } from "./prefs.js";
 import type { ClawSamaPrefs } from "./prefs.js";
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
@@ -67,6 +67,26 @@ export const CLAW_SAMA_ROUTES: ClawSamaRouteSpec[] = [
   { path: "/plugins/claw-sama/session/memo" },
 ];
 
+/**
+ * Abridged Fish Audio cue spec for the system prompt (provider: "fish").
+ * Full reference: FISH-AUDIO-EMOTION.md in the audio.cpp source tree.
+ */
+function buildFishCueInstructions(): string[] {
+  return [
+    "## Voice delivery (Fish Audio)",
+    "Your reply text is spoken aloud by a Fish Audio TTS model. Control HOW you sound with inline [bracket cues] written directly in your reply text:",
+    "- Place a cue at the START of the sentence it governs. A cue stays in effect until the next cue changes delivery. Leave plain sentences uncued.",
+    "- Stack at most 3 compatible cues, adjacent with no space: [nervous][whispering], [excited][laughing], [sad][sighing].",
+    "- Intensity prefixes: slightly / very / extremely — e.g. [very excited], [slightly sad]. Graded words also work: satisfied < happy < delighted.",
+    "- Sound cues must be paired with matching written text: [laughing] Ha, ha, ha. / [sighing] Phew. / [groaning] Ugh.",
+    "- Emotions: happy, sad, angry, excited, calm, nervous, confident, surprised, satisfied, delighted, scared, worried, upset, frustrated, empathetic, embarrassed, proud, relaxed, grateful, curious, sarcastic, uncertain, hopeful, determined, disappointed, regretful, moved, playful, warm and happy, gently teasing.",
+    "- Tones: [in a hurry tone], [shouting], [screaming], [whispering], [soft tone]. Word stress: put [emphasis] immediately before the word to stress.",
+    "- Human sounds: [laughing], [chuckling], [sobbing], [crying loudly], [sighing], [groaning], [panting], [gasping], [yawning], [snoring], [clear throat]. Pauses: [break], [long-break].",
+    "- NEVER use (parentheses) cues or <tag>-style paired tags — unsupported on this model. Never end the reply with a cue that has nothing after it.",
+    "- Match cues to what you are actually saying, and vary them naturally — not every sentence needs a cue. Cues are stage directions; they are never read aloud and are hidden from the speech bubble.",
+  ];
+}
+
 export function buildClawSamaSystemPrompt(): string {
   const moodIndex = currentMood;
   const lines = [
@@ -76,6 +96,9 @@ export function buildClawSamaSystemPrompt(): string {
     "The user's input may come from speech recognition and could contain typos or homophones — infer the intended meaning from context.",
     "Keep replies concise and conversational — they are displayed as speech bubbles.",
   ];
+  if (getPrefs().provider === "fish") {
+    lines.push(...buildFishCueInstructions());
+  }
   const ssPath = path.join(workspaceRoot, "persona-screenshot.png");
   if (existsSync(ssPath)) {
     lines.push(`Your character image (use the read tool to view): ${ssPath}`);
@@ -286,16 +309,41 @@ class StreamingTtsTracker {
 /**
  * Generate TTS for a text snippet and return an audio URL, or undefined.
  */
+// Set when the Fish Audio server is unreachable, cleared on a successful synthesis.
+// While set, synthesis skips straight to the Edge fallback without re-warning.
+let fishUnavailable = false;
+
 async function generateTtsUrl(text: string, log?: { warn: (msg: string) => void }): Promise<string | undefined> {
   const prefs = getPrefs();
   const ttsText = stripForTts(text);
   if (!ttsText || /^[。！？；.!?;、，,…\s]+$/.test(ttsText)) return undefined;
 
-  const provider = (prefs.provider === "qwen" && prefs.qwenKey) ? "qwen" : "edge";
+  const provider = prefs.provider === "fish" ? "fish"
+    : (prefs.provider === "qwen" && prefs.qwenKey) ? "qwen"
+    : "edge";
 
   try {
     let result: { success: boolean; audioPath?: string; error?: string };
-    if (provider === "qwen") {
+    if (provider === "fish") {
+      result = await fishTts({
+        text: ttsText,
+        url: prefs.fishUrl,
+        model: prefs.fishModel,
+        voice: prefs.fishVoicePreset,
+        temperature: prefs.fishTemperature,
+      });
+      if (result.success) {
+        fishUnavailable = false;
+      } else if (!fishUnavailable) {
+        // Warn once, then fall back to Edge TTS silently until the server returns.
+        fishUnavailable = true;
+        log?.warn("claw-sama Fish Audio unavailable, falling back to Edge TTS: " + (result.error || "unknown error"));
+      }
+      if (!result.success) {
+        // Edge voice ids differ from Fish preset names — use the Edge default voice.
+        result = await edgeTts({ text: ttsText });
+      }
+    } else if (provider === "qwen") {
       result = await qwenTts({
         text: ttsText,
         apiKey: prefs.qwenKey!,
@@ -316,6 +364,36 @@ async function generateTtsUrl(text: string, log?: { warn: (msg: string) => void 
     log?.warn("claw-sama TTS error: " + String(err));
   }
   return undefined;
+}
+
+/**
+ * Warm up the Fish Audio server when it is the active provider.
+ * Under `lazy_load`, the first request pays the model-load cost; doing it at
+ * gateway start keeps the first real reply snappy. Fire-and-forget.
+ */
+export async function warmUpFishTts(log?: { info?: (msg: string) => void; warn?: (msg: string) => void }): Promise<void> {
+  const prefs = getPrefs();
+  if (prefs.provider !== "fish") return;
+  const base = (prefs.fishUrl || FISH_TTS_DEFAULT_URL).replace(/\/+$/, "");
+  try {
+    const health = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5_000) });
+    if (!health.ok) throw new Error(`health check returned ${health.status}`);
+    log?.info?.("Claw Sama: Fish Audio server detected, warming up model...");
+    const result = await fishTts({
+      text: "你好。",
+      url: prefs.fishUrl,
+      model: prefs.fishModel,
+      voice: prefs.fishVoicePreset,
+    });
+    if (result.success) {
+      fishUnavailable = false;
+      log?.info?.("Claw Sama: Fish Audio warm-up complete.");
+    } else {
+      log?.warn?.(`Claw Sama: Fish Audio warm-up failed: ${result.error}`);
+    }
+  } catch (err) {
+    log?.warn?.(`Claw Sama: Fish Audio warm-up skipped: ${String(err)}`);
+  }
 }
 
 // Helper to read JSON body from request
@@ -413,8 +491,9 @@ export function createClawSamaPlugin() {
         // Outbound messages from other channels or /send — broadcast to VRM
         const cleaned = stripActions(text.replace(/<think>[\s\S]*?<\/think>/g, "")).trim();
         if (cleaned) {
-          broadcastToVrm({ text: cleaned });
-          // Fire-and-forget TTS
+          const display = stripCuesForDisplay(cleaned);
+          if (display) broadcastToVrm({ text: display });
+          // Fire-and-forget TTS (sentences keep their bracket cues for the TTS model)
           const sentences = splitSentences(cleaned);
           const total = sentences.length;
           sentences.forEach((sentence, index) => {
@@ -436,8 +515,9 @@ export function createClawSamaPlugin() {
         broadcastMediaUrl(mediaUrl);
         const cleaned = text ? stripActions(text.replace(/<think>[\s\S]*?<\/think>/g, "")).trim() : "";
         if (cleaned) {
-          broadcastToVrm({ text: cleaned });
-          // Generate TTS for the text
+          const display = stripCuesForDisplay(cleaned);
+          if (display) broadcastToVrm({ text: display });
+          // Generate TTS for the text (sentences keep their bracket cues for the TTS model)
           const sentences = splitSentences(cleaned);
           const total = sentences.length;
           sentences.forEach((sentence, index) => {
@@ -470,12 +550,12 @@ export function createClawSamaPlugin() {
           const tracker = new StreamingTtsTracker(
             log,
             (text, audioUrl) => {
-              const payload: VrmBroadcastPayload = { text, sendFirstTts: true };
+              const payload: VrmBroadcastPayload = { text: stripCuesForDisplay(text), sendFirstTts: true };
               if (audioUrl) { payload.audioUrl = audioUrl; payload.audioIndex = 0; }
               broadcastToVrm(payload);
             },
             (text, audioUrl, index) => {
-              const payload: VrmBroadcastPayload = { text, appendText: true, audioIndex: index };
+              const payload: VrmBroadcastPayload = { text: stripCuesForDisplay(text), appendText: true, audioIndex: index };
               if (audioUrl) payload.audioUrl = audioUrl;
               broadcastToVrm(payload);
             },
@@ -696,6 +776,10 @@ export function createClawSamaPlugin() {
               provider: prefs.provider ?? "edge",
               qwenKey: prefs.qwenKey ?? "",
               qwenModel: prefs.qwenModel ?? "qwen3-tts-flash",
+              fishUrl: prefs.fishUrl ?? FISH_TTS_DEFAULT_URL,
+              fishModel: prefs.fishModel ?? "Fish-S2",
+              fishVoicePreset: prefs.fishVoicePreset ?? "",
+              fishTemperature: prefs.fishTemperature,
             });
             return;
           }
@@ -706,6 +790,13 @@ export function createClawSamaPlugin() {
             if (body.provider !== undefined) patch.provider = body.provider || undefined;
             if (body.qwenKey !== undefined) patch.qwenKey = body.qwenKey || undefined;
             if (body.qwenModel !== undefined) patch.qwenModel = body.qwenModel || undefined;
+            if (body.fishUrl !== undefined) patch.fishUrl = body.fishUrl || undefined;
+            if (body.fishModel !== undefined) patch.fishModel = body.fishModel || undefined;
+            if (body.fishVoicePreset !== undefined) patch.fishVoicePreset = body.fishVoicePreset || undefined;
+            if (body.fishTemperature !== undefined) {
+              const t = Number(body.fishTemperature);
+              patch.fishTemperature = Number.isFinite(t) ? t : undefined;
+            }
             setPrefs(updatePrefs(patch));
             jsonResponse(res, 200, { ok: true });
             return;
@@ -724,7 +815,9 @@ export function createClawSamaPlugin() {
           try {
             const prefs = getPrefs();
             let result: { success: boolean; audioPath?: string; error?: string };
-            if (provider === "qwen" && prefs.qwenKey) {
+            if (provider === "fish") {
+              result = await fishTts({ text, url: prefs.fishUrl, model: body.model || prefs.fishModel, voice: voice || prefs.fishVoicePreset, temperature: prefs.fishTemperature });
+            } else if (provider === "qwen" && prefs.qwenKey) {
               result = await qwenTts({ text, apiKey: prefs.qwenKey, voice, model: prefs.qwenModel, extDir: EXT_DIR });
             } else {
               result = await edgeTts({ text, voice: voice || prefs.voice });

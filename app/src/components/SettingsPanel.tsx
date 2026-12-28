@@ -120,6 +120,12 @@ export function SettingsPanel({
   const [currentProvider, setCurrentProvider] = useState<string>('edge')
   const [qwenKey, setQwenKey] = useState('')
   const [qwenModel, setQwenModel] = useState('qwen3-tts-flash')
+  const [fishUrl, setFishUrl] = useState('http://127.0.0.1:18080')
+  const [fishModel, setFishModel] = useState('Fish-S2')
+  const [fishVoicePreset, setFishVoicePreset] = useState('')
+  const [fishServerModels, setFishServerModels] = useState<string[]>([])
+  const [fishPresets, setFishPresets] = useState<string[]>([])
+  const [fishTemperature, setFishTemperature] = useState(0.8)
   const [previewingId, setPreviewingId] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [customDances, setCustomDances] = useState<DanceItem[]>([])
@@ -179,9 +185,31 @@ export function SettingsPanel({
         setCurrentProvider(data.provider || 'edge')
         if (data.qwenKey) setQwenKey(data.qwenKey)
         if (data.qwenModel) setQwenModel(data.qwenModel)
+        if (data.fishUrl) setFishUrl(data.fishUrl)
+        if (data.fishModel) setFishModel(data.fishModel)
+        setFishVoicePreset(data.fishVoicePreset || '')
+        if (typeof data.fishTemperature === 'number') setFishTemperature(data.fishTemperature)
       })
       .catch(() => {})
   }, [visible])
+
+  // Fetch Fish Audio server model list + voice presets when the fish provider is active
+  useEffect(() => {
+    if (!visible || currentProvider !== 'fish') return
+    const base = (fishUrl || 'http://127.0.0.1:18080').replace(/\/+$/, '')
+    fetch(`${base}/v1/models`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d?.data)) setFishServerModels(d.data.map((m: { id: string }) => m.id))
+      })
+      .catch(() => setFishServerModels([]))
+    fetch(`${base}/v1/audio/voices?model=${encodeURIComponent(fishModel)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d?.voices)) setFishPresets(d.voices)
+      })
+      .catch(() => setFishPresets([]))
+  }, [visible, currentProvider, fishUrl, fishModel])
 
   // Fetch persona files when model tab / persona sub-tab is active
   useEffect(() => {
@@ -249,7 +277,7 @@ export function SettingsPanel({
     setGenerating(false)
   }, [captureVrmScreenshot])
 
-  const postVoiceSettings = (body: Record<string, string | undefined>) => {
+  const postVoiceSettings = (body: Record<string, string | number | undefined>) => {
     return fetch(`${OPENCLAW_URL}/plugins/claw-sama/voice`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -266,7 +294,8 @@ export function SettingsPanel({
   }
 
   const setVoice = (voice: string) => {
-    postVoiceSettings({ voice }).then(() => setCurrentVoice(voice)).catch(() => {})
+    const body = currentProvider === 'fish' ? { fishVoicePreset: voice } : { voice }
+    postVoiceSettings(body).then(() => setCurrentVoice(voice)).catch(() => {})
   }
 
   const setProvider = (provider: string) => {
@@ -279,6 +308,19 @@ export function SettingsPanel({
 
   const saveQwenModel = (model: string) => {
     postVoiceSettings({ qwenModel: model }).then(() => setQwenModel(model)).catch(() => {})
+  }
+
+  const saveFishUrl = (url: string) => {
+    postVoiceSettings({ fishUrl: url }).catch(() => {})
+  }
+  const saveFishModel = (model: string) => {
+    postVoiceSettings({ fishModel: model }).catch(() => {})
+  }
+  const saveFishVoicePreset = (preset: string) => {
+    postVoiceSettings({ fishVoicePreset: preset }).catch(() => {})
+  }
+  const saveFishTemperature = (temp: number) => {
+    postVoiceSettings({ fishTemperature: temp }).catch(() => {})
   }
 
   const stopPreview = useCallback(() => {
@@ -318,7 +360,10 @@ export function SettingsPanel({
 
   if (!visible) return null
 
-  const voices = currentProvider === 'qwen' ? QWEN_VOICES : EDGE_VOICES
+  const voices = currentProvider === 'qwen' ? QWEN_VOICES
+    : currentProvider === 'fish'
+      ? [{ id: '', label: t('服务器默认', 'Server default') }, ...fishPresets.map((p) => ({ id: p, label: p }))]
+      : EDGE_VOICES
 
   return (
     <div style={overlayStyle} data-no-passthrough onClick={onClose}>
@@ -447,7 +492,7 @@ export function SettingsPanel({
             <div style={sectionStyle}>
               <div style={labelStyle}>{t('TTS 服务', 'TTS Provider')}</div>
               <div style={{ display: 'flex', gap: 4 }}>
-                {(['edge', 'qwen'] as const).map((p) => (
+                {(['edge', 'qwen', 'fish'] as const).map((p) => (
                   <button
                     key={p}
                     onClick={() => setProvider(p)}
@@ -461,7 +506,7 @@ export function SettingsPanel({
                       borderColor: p === currentProvider ? 'rgba(100, 160, 255, 0.6)' : 'rgba(255, 255, 255, 0.15)',
                     }}
                   >
-                    {{ edge: 'Edge', qwen: t('千问 TTS', 'Qwen TTS') }[p]}
+                    {{ edge: 'Edge', qwen: t('千问 TTS', 'Qwen TTS'), fish: t('Fish 本地', 'Fish Local') }[p]}
                   </button>
                 ))}
               </div>
@@ -498,8 +543,57 @@ export function SettingsPanel({
                 </div>
               )}
 
+              {currentProvider === 'fish' && (
+                <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div>
+                    <div style={labelStyle}>{t('服务器地址', 'Server URL')}</div>
+                    <input
+                      type="text"
+                      value={fishUrl}
+                      onChange={(e) => setFishUrl(e.target.value)}
+                      onBlur={() => saveFishUrl(fishUrl)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') saveFishUrl(fishUrl) }}
+                      placeholder="http://127.0.0.1:18080"
+                      style={{ ...inputStyle, width: '100%' }}
+                    />
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginTop: 4 }}>
+                      {t('本地 audio.cpp 服务（Fish Audio S2-Pro）', 'Local audio.cpp server (Fish Audio S2-Pro)')}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={labelStyle}>{t('语音模型', 'Voice Model')}</div>
+                    <select
+                      value={fishModel}
+                      onChange={(e) => { setFishModel(e.target.value); saveFishModel(e.target.value) }}
+                      style={selectStyle}
+                    >
+                      {(fishServerModels.length ? fishServerModels : ['Fish-S2']).map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <div style={labelStyle}>{t('采样温度', 'Temperature')}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <input
+                        type="range"
+                        min={10}
+                        max={150}
+                        value={Math.round(fishTemperature * 100)}
+                        onChange={(e) => { const v = Number(e.target.value) / 100; setFishTemperature(v); saveFishTemperature(v) }}
+                        style={{ flex: 1, accentColor: 'rgba(100, 160, 255, 0.8)' }}
+                      />
+                      <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)', width: 30, textAlign: 'right' }}>{fishTemperature.toFixed(2)}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginTop: 4 }}>
+                      {t('过高会削弱情感标记的表达力', 'Too high flattens emotional delivery')}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div style={{ marginTop: 8 }}>
-                <div style={labelStyle}>{currentProvider === 'qwen' ? t('千问语音', 'Qwen Voice') : t('Edge TTS 语音', 'Edge TTS Voice')}</div>
+                <div style={labelStyle}>{currentProvider === 'qwen' ? t('千问语音', 'Qwen Voice') : currentProvider === 'fish' ? t('Fish 语音预设', 'Fish Voice Preset') : t('Edge TTS 语音', 'Edge TTS Voice')}</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
                   {voices.map((v) => (
                     <div
