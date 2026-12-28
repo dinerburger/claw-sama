@@ -5,7 +5,11 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "bump": "node -e \"const fs=require('fs');const v=process.argv[1];if(!v){console.error('Usage: npm run bump <version>');process.exit(1)}const f='package.json';const p=JSON.parse(fs.readFileSync(f));p.version=v;for(const k of Object.keys(p.optionalDependencies||{}))p.optionalDependencies[k]=v;fs.writeFileSync(f,JSON.stringify(p,null,2)+'\\n');console.log('Bumped to '+v)\" --"
+    "bump": "node -e \"const fs=require('fs');const v=process.argv[1];if(!v){console.error('Usage: npm run bump <version>');process.exit(1)}const f='package.json';const p=JSON.parse(fs.readFileSync(f));p.version=v;for(const k of Object.keys(p.optionalDependencies||{}))p.optionalDependencies[k]=v;fs.writeFileSync(f,JSON.stringify(p,null,2)+'\\n');console.log('Bumped to '+v)\" --",
+    "build": "esbuild index.ts --bundle --platform=node --format=esm --outfile=dist/index.js --packages=external"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
   },
   "openclaw": {
     "extensions": [
@@ -13,6 +17,7 @@
     ]
   },
   "files": [
+    "dist/index.js",
     "index.ts",
     "src/",
     "openclaw.plugin.json"

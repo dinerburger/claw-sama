@@ -21,3 +21,4 @@ prefs.json
 .tmp-tts-*/
 app/public/persona-screenshot.png
 screen-observation.png
+.DS_Store

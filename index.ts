@@ -1,5 +1,5 @@
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk";
-import { emptyPluginConfigSchema } from "openclaw/plugin-sdk";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { emptyPluginConfigSchema } from "openclaw/plugin-sdk/core";
 import { createClawSamaPlugin, buildClawSamaSystemPrompt, routeHandlers, CLAW_SAMA_ROUTES, warmUpFishTts } from "./src/channel.js";
 import { setClawSamaRuntime } from "./src/runtime.js";
 import { launchTauri, stopTauri } from "./src/tauri-launcher.js";

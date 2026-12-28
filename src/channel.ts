@@ -5,8 +5,8 @@
  * dispatchReply/deliver pattern as DingTalk, Synology Chat, etc.
  */
 
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk";
-import type { AnyAgentTool } from "openclaw/plugin-sdk";
+import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/core";
+import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
 import { getClawSamaRuntime } from "./runtime.js";
 import { broadcastToVrm, addSseClient, removeSseClient, type VrmBroadcastPayload } from "./sse.js";
 import { stripThinking, stripActions, stripMarkdown, stripEmoji, stripForTts, stripCuesForDisplay, splitSentences, VALID_EMOTIONS } from "./text-utils.js";
